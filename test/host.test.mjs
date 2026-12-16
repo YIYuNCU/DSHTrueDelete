@@ -37,12 +37,28 @@ async function seed() {
     path.join(HOME, 'storages', 'session_projcache', 'sessions', `${ROOT_ID}.json`),
     json({
       version: 7,
-      record: { rows: { title: { val: '假会话' }, subagentCatalog: { val: { head: { values: [{ childId: CHILD_ID }, { childId: 'bad id!' }] } } } } },
+      record: {
+        rows: {
+          title: { val: '假会话' },
+          subagentCatalog: {
+            ver: 6,
+            seq: 1,
+            val: { inheritedEventCount: 0, head: { values: [{ childId: CHILD_ID }, { childId: 'bad id!' }] } },
+          },
+        },
+      },
     }),
   )
   await write(
     path.join(HOME, 'storages', 'session_projcache', 'sessions', `${CHILD_ID}.json`),
-    json({ version: 7, record: { rows: { subagentCatalog: { val: { head: { values: [{ childId: CHILD2_ID }] } } } } } }),
+    json({
+      version: 7,
+      record: {
+        rows: {
+          subagentCatalog: { ver: 6, seq: 2, val: { inheritedEventCount: 0, head: { values: [{ childId: CHILD2_ID }] } } },
+        },
+      },
+    }),
   )
   await write(path.join(HOME, 'storages', 'session_projcache', 'sessions', `${CHILD_ID}.json.bak.20260101`), '{}')
   await write(path.join(HOME, 'storages', 'session_projcache', 'sessions', `${CHILD2_ID}.json`), json({ version: 7, record: { rows: {} } }))
@@ -62,9 +78,9 @@ async function seed() {
 }
 
 /** 假的 cordis ctx：只实现插件真正用到的那几个服务。 */
-function makeCtx() {
+function makeCtx({ degrade = false } = {}) {
   const routes = new Map()
-  const calls = { unarchive: [], unpin: [], detach: [], cacheDelete: [], detachedLive: [] }
+  const calls = { unarchive: [], unpin: [], detach: [], cacheDelete: [], detachedLive: [], order: [], connectionProbes: 0 }
 
   const entity = {
     path: 'G:\\Code\\Fake',
@@ -93,37 +109,51 @@ function makeCtx() {
   const liveStore = new Map([[ROOT_ID, { id: ROOT_ID, session: { id: ROOT_ID } }]])
   const sessions = {
     get: (id) => liveStore.get(id)?.session,
-    liveEntryFor: (session) => {
+  }
+  if (!degrade) {
+    sessions.liveEntryFor = (session) => {
       const entry = liveStore.get(session.id)
       if (entry === undefined) throw new Error('not live')
       return entry
-    },
-    detachEntered: (entry) => {
+    }
+    sessions.detachEntered = (entry) => {
       calls.detachedLive.push(entry.id)
+      calls.order.push(`release:${entry.id}`)
       liveStore.delete(entry.id)
-    },
+    }
   }
 
-  const sessionProjectionCache = {
-    table: {
-      delete: async (id) => {
-        calls.cacheDelete.push(id)
-        // 模拟投影缓存的 write-behind：删完之后文件又被写回来
-        if (id === ROOT_ID) {
-          const file = path.join(HOME, 'storages', 'session_projcache', 'sessions', `${id}.json`)
-          await fsp.mkdir(path.dirname(file), { recursive: true })
-          await fsp.writeFile(file, '{"version":7,"record":{"rows":{}}}')
-          calls.recreated = (calls.recreated ?? 0) + 1
-        }
-      },
-    },
-  }
+  const sessionProjectionCache = degrade
+    ? {}
+    : {
+        table: {
+          delete: async (id) => {
+            calls.cacheDelete.push(id)
+            calls.order.push(`cache-delete:${id}`)
+            // 模拟投影缓存的 write-behind：删完之后文件又被写回来
+            if (id === ROOT_ID) {
+              const file = path.join(HOME, 'storages', 'session_projcache', 'sessions', `${id}.json`)
+              await fsp.mkdir(path.dirname(file), { recursive: true })
+              await fsp.writeFile(file, '{"version":7,"record":{"rows":{}}}')
+              calls.recreated = (calls.recreated ?? 0) + 1
+            }
+          },
+        },
+      }
 
   const services = {
     webServer: { register: (route) => routes.set(route.path, route) },
     workspaceRegistry: registry,
     sessions,
     sessionProjectionCache,
+    // 0.2.x 曾依赖这个钩子；0.3.0 的 Connection 已移除它。保留一个会拒绝的诱饵，
+    // 确认插件不再探测或依赖已移除的 API。
+    connection: {
+      requestRejection: () => {
+        calls.connectionProbes += 1
+        return 401
+      },
+    },
   }
   const ctx = {
     ...services,
@@ -185,6 +215,9 @@ async function main() {
   assert.ok(routes.has(`${ROUTE}/version`), 'version 路由已注册')
   assert.ok(routes.has(`${ROUTE}/status`), 'status 路由已注册')
   assert.ok(routes.has(`${ROUTE}/delete`), 'delete 路由已注册')
+  for (const route of routes.values()) {
+    assert.equal(route.auth, 'required', `${route.path} 显式要求 WebServer 凭据准入`)
+  }
 
   // --- 1. 信任栅栏 ---
   {
@@ -262,9 +295,14 @@ async function main() {
     assert.deepEqual(calls.unarchive, [ROOT_ID])
     assert.deepEqual(calls.unpin, [ROOT_ID])
     assert.deepEqual(calls.detach, [ROOT_ID], '工作区成员被摘掉')
-    assert.deepEqual(calls.cacheDelete, [ROOT_ID])
+    assert.deepEqual(calls.cacheDelete, [ROOT_ID, CHILD_ID, CHILD2_ID], '主会话、子会话和孙会话的缓存记录都要清')
     assert.deepEqual(calls.detachedLive, [ROOT_ID], '内存里挂着的会话对象被摘掉')
     assert.deepEqual(result.released, [ROOT_ID])
+    assert.ok(
+      calls.order.indexOf(`release:${ROOT_ID}`) < calls.order.indexOf(`cache-delete:${ROOT_ID}`),
+      '先释放 live session，再删投影缓存记录，避免收尾 flush 把记录写回来',
+    )
+    assert.equal(calls.connectionProbes, 0, '不再调用 0.3.0 已移除的 connection.requestRejection')
     assert.deepEqual(result.registry.detachedFrom, ['G:\\Code\\Fake'], 'detachFrom 记录了工作区路径')
   }
 
@@ -303,7 +341,39 @@ async function main() {
     const res = await call(routes, `${ROUTE}/version`, makeReq('GET', `${ROUTE}/version`))
     const value = json(res).value
     assert.equal(value.plugin, 'dsh-true-delete')
+    assert.equal(value.version, '0.3.0')
     assert.ok(value.capabilities.includes('live-release'), '能力清单里有 live-release')
+    assert.ok(value.capabilities.includes('cache-drop'), '能力清单里有 cache-drop')
+  }
+
+  // --- 9. 0.3.0 的私有运行时成员缺席时：探测后降级，公开链路照常完成 ---
+  {
+    await seed()
+    const degraded = makeCtx({ degrade: true })
+    mod.default.apply({ inject: (_deps, cb) => cb(degraded.ctx) })
+
+    const versionRes = await call(degraded.routes, `${ROUTE}/version`, makeReq('GET', `${ROUTE}/version`))
+    const capabilities = json(versionRes).value.capabilities
+    assert.ok(!capabilities.includes('live-release'), '没有 detach 能力时不虚报 live-release')
+    assert.ok(!capabilities.includes('cache-drop'), '没有缓存表删除能力时不虚报 cache-drop')
+
+    const res = await call(
+      degraded.routes,
+      `${ROUTE}/delete`,
+      makeReq('POST', `${ROUTE}/delete`, JSON.stringify({ sessionId: ROOT_ID })),
+    )
+    assert.equal(res.statusCode, 200, '缺少可选能力时删除请求仍完成公开链路')
+    const result = json(res).value
+    assert.deepEqual(result.released, [])
+    assert.equal(result.cacheDropped, false)
+    assert.deepEqual(result.failedRemovals, [])
+    assert.deepEqual(degraded.calls.cacheDelete, [])
+    assert.ok(await gone(path.join(bucket, ROOT_ID)), '降级时仍删主会话目录')
+    assert.ok(await gone(path.join(bucket, CHILD2_ID)), '降级时仍按真实 0.3.0 缓存结构删到孙会话')
+    assert.ok(await gone(path.join(HOME, 'storages', 'session_projcache', 'sessions', `${ROOT_ID}.json`)), '降级时仍删缓存文件')
+    assert.ok(!(await gone(path.join(bucket, OTHER_ID))), '降级时仍不碰别人的会话')
+    assert.ok(degraded.ctx.get('sessions').get(ROOT_ID) !== undefined, '没有私有 detach 时 live 对象只能留给重启')
+    assert.deepEqual(degraded.registry.archivedSessionIds, [], '公开 registry 收尾仍然完成')
   }
 
   if (process.env.KEEP !== '1') await fsp.rm(ROOT, { recursive: true, force: true })

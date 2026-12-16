@@ -1,6 +1,6 @@
 {
   "name": "dsh-true-delete",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "DSH plugin: delete an archived session's local files — transcript, projection cache, and its subagent sessions — after a two-step confirmation.",
   "keywords": [
     "dsh",
@@ -58,8 +58,11 @@
       "platform": "web"
     }
   },
+  "engines": {
+    "dsh": "^0.3.0-rc.3"
+  },
   "peerDependencies": {
-    "@deepseek-ai/dsh": "^0.2.0-rc.2"
+    "@deepseek-ai/dsh": "^0.3.0-rc.3"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh": {

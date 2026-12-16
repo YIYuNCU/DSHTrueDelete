@@ -8,6 +8,8 @@ description: "一个真正删除已归档会话的 DSH 插件：侧边栏的 …
 
 DSH 能归档会话、改名、再恢复，却没有任何办法把它删掉 —— 已归档的会话会一直占着磁盘。这个插件补上这个缺失的动作，并且把收尾一并做完，所以删掉的会话不会变成一行点不开又赶不走的幽灵记录。
 
+当前 0.3.0 版插件要求 DSH `^0.3.0-rc.3`，已针对 0.3.0-rc.3 的安装包做过离线验收，并覆盖后续 0.3.x。升级 DSH 后如果 profile 仍装着旧的 0.2.1，宿主会以 `incompatible-version` 拒绝加载；请换成本版本（见[安装](#install)）。
+
 ## 目录
 
 - [它做什么](#what-it-does)
@@ -83,7 +85,7 @@ node G:\Code\DSH\DSH-True-Delete\scripts\enable-bundle.mjs desktop
 
 `<DSH_HOME>` 默认是 `%USERPROFILE%\.dsh`，可用环境变量 `DSH_HOME` 覆盖。
 
-文件删完之后还有四步收尾：从工作区注册表里清掉该 id、释放内存里的会话对象、丢掉投影缓存记录，再等四分之一秒把同一批路径复查一遍 —— 这样会话关闭时的收尾写入或缓存的 write-behind 就没法在背后悄悄把日志目录重新建出来。
+文件删完之后还有四步收尾：从工作区注册表里清掉该 id、释放内存里的会话对象、丢掉主会话及所有已收集子会话的投影缓存记录，再等四分之一秒把同一批路径复查一遍。释放活会话会触发一次收尾写入，所以缓存记录在释放**之后**才丢；补扫则兜住日志目录可能被重新写出的情况。
 
 <a id="safety"></a>
 ## 安全边界
@@ -91,7 +93,7 @@ node G:\Code\DSH\DSH-True-Delete\scripts\enable-bundle.mjs desktop
 - **只删已归档的会话。** 未归档的 id 一律拒绝；还在跑活的会话也拒绝 —— 对话框会写明它看到的是哪一类活动，请先停掉再删。归档本身就会停掉会话的工作，所以已归档的行通常是非活动的。
 - **共享资源一律不碰。** 附件是内容寻址且跨会话去重的，请求图片缓存是共享的，其他会话不在本插件职责范围内 —— 包括属于旧布局的 legacy `session_projcache.json`。
 - **删除范围精确可控。** 每条路径都会先解析并确认落在 `$DSH_HOME` 之内，会话 id 做精确匹配而非模糊匹配，畸形 id 直接拒绝。
-- **只有你自己的机器能调用它。** 宿主路由拒绝跨站请求、要求同源，写操作只接受回环来源，并且会一并委托 DSH 自带的浏览器鉴权栅栏。
+- **只有你自己的机器能调用它。** 三条宿主路由显式声明 WebServer 的 `auth: 'required'`，由 DSH 0.3.0 的 WebServer / Connection 在进入 handler 前检查凭据与请求来源。插件自己的栅栏再要求回环 `Host`、拒绝跨站、要求 `Origin` 同源，并只接受回环来源的写操作；它不再调用 0.3.0 已移除的 `connection.requestRejection`。
 - **重复删除无害。** 对一个已经删干净的会话再点一次，会提示「没有找到属于该会话的本地文件」，同时仍会清掉注册表里可能残留的引用。
 
 <a id="troubleshooting"></a>
@@ -101,7 +103,7 @@ node G:\Code\DSH\DSH-True-Delete\scripts\enable-bundle.mjs desktop
 
 **菜单里没有这一项。** 确认 `dsh-true-delete` 在 `dsh.profile.bundles` 里（把 `enable-bundle.mjs` 那条命令再跑一次），然后重启 DSH。另外这一项只出现在已归档的行上。
 
-**删完那一行还在。** 你用的是早于 0.2.0 的版本 —— 它只删了文件，没有释放内存里的会话对象。重启一次 DSH，那一行就会消失；或者再点一次删除。
+**删完那一行还在。** 早于 0.2.0 的版本只删文件，不释放内存里的会话对象。另一种情况是运行时的版本路由不再列出 `live-release` 能力：文件与注册表已经清掉，但当前运行时缺少可用的内存释放入口，重启一次 DSH 就会消失。0.3.0-rc.3 仍保留这个入口，正常不会走到该降级路径。
 
 **提示「还有正在运行的工作」。** 说明那个会话确实在跑东西 —— 一轮对话、一个子代理、一个后台任务或一个定时任务。等它结束，或用 DSH 自己的停止按钮处理掉，再删。
 
@@ -134,7 +136,7 @@ test/            两个半边的离线测试
 tools/           asar 读取器（查看 DSH 安装包）与文档/清单检查
 ```
 
-`package.json` 按 Harness 的约定同时声明两半：`dsh.bundle.patch` 挂载宿主入口，`dsh.client.platform: 'web'` 让 `exports['./client']` 成为浏览器模块，由模块系统像对待内置插件那样提供并加载；`locale/*.json` 与 `icon` 提供插件管理器卡片；`peerDependencies['@deepseek-ai/dsh']` 就是 DSH 兼容性检查读取的范围。浏览器模块 id 必须等于包名 —— 加载器会把 `<id>/client` 规范化回裸 id。
+`package.json` 按 Harness 的约定同时声明两半：`dsh.bundle.patch` 挂载宿主入口，`dsh.client.platform: 'web'` 让 `exports['./client']` 成为浏览器模块，由模块系统像对待内置插件那样提供并加载；`locale/*.json` 与 `icon` 提供插件管理器卡片。DSH 兼容性检查读取的是 `engines.dsh`（`^0.3.0-rc.3`）；`peerDependencies['@deepseek-ai/dsh']` 同步声明同一个范围，方便 npm 侧识别。浏览器模块 id 必须等于包名 —— 加载器会把 `<id>/client` 规范化回裸 id；0.3.0 的 primitives 从 `@deepseek-ai/dsh-client-ui-primitives/client` 引入。
 
 ### 宿主路由与信任栅栏
 
@@ -144,11 +146,13 @@ tools/           asar 读取器（查看 DSH 安装包）与文档/清单检查
 | `GET /dsh-true-delete/status?sessionId=…` | 只读清单：目标、体积、归档状态、活动状态 |
 | `POST /dsh-true-delete/delete` | 执行删除与全部收尾 |
 
-每条路由在进入 handler 之前都过同一道栅栏：`Host` 必须是格式合法的回环地址、不得带 `Sec-Fetch-Site: cross-site`、出现 `Origin` 时必须与 authority 同源、写操作必须是回环来源，并委托部署自带的 `connection.requestRejection`。栅栏 fail-closed。此外每条路径都要过 `underHome()` 与 session id 白名单。
+每条路由注册时都带 `auth: 'required'`。0.3.0 的 WebServer 在 handler 之前完成凭据准入，Connection 仍负责来源检查；没有准入选定时不会把请求送进来。进入插件后还要过自己的 fail-closed 栅栏：`Host` 必须是格式合法的回环地址、不得带 `Sec-Fetch-Site: cross-site`、出现 `Origin` 时必须与 authority 同源、写操作必须是回环来源。旧版 `connection.requestRejection` 已被移除，不再调用。此外每条路径都要过 `underHome()` 与 session id 白名单。
 
 ### 那一行为什么本来会留下来
 
-`dsh-session-query` 的 `listSessions` 返回的是持久化记录与 `ctx.sessions.list()` 的**并集**，而归档时若会话还开着，它就会留在 store 里。移除能力只交给 `enter()` 返回的 disposer 所有者，所以插件读取公开的 `liveEntryFor` entry 并调用 `detachEntered` —— 与正常关闭会话走同一条销毁路径，包括它的 `session/disposed` 事件。注册表暴露的是 `list()` 而不是 `workspaces` 访问器；对一个不含该 id 的工作区做 detach 是幂等空操作，因此收尾会遍历每一个工作区。
+`dsh-session-query` 的 `listSessions` 返回的是持久化记录与 `ctx.sessions.list()` 的**并集**，而归档时若会话还开着，它就会留在 store 里。移除能力只交给 `enter()` 返回的 disposer 所有者；0.3.0 没有公开接口能让第三方取得 `AgentHandle`，`sessions.liveEntryFor` 与 `sessions.detachEntered` 也已标成 `private`。0.3.0-rc.3 的构建产物仍保留这两个运行时成员，插件先做特性探测，再调用它们走正常关闭会话的 `session/disposed` 路径；缺失或抛错时安全降级。注册表暴露的是 `list()` 而不是 `workspaces` 访问器；对一个不含该 id 的工作区做 detach 是幂等空操作，因此收尾会遍历每一个工作区。
+
+投影缓存同理：0.3.0 的 `sessionProjectionCache` 没有公开的逐条删除方法，同一个 storage domain 也不能再次 `open()`。插件探测运行时仍存在的 `sessionProjectionCache.table.delete`，并在释放活会话**之后**按顺序删除主会话与子会话的记录，避免服务自己的收尾 flush 把记录重新写回来。这两处是对 0.3.0-rc.3 运行时形状的兼容依赖，不是稳定的公开契约；`version` 路由只在探测通过时列出 `live-release` / `cache-drop`，删除响应也会用 `released` 与 `cacheDropped` 如实反映。若后续 0.3.x 移除这些成员，文件与公开的注册表收尾仍会完成，残余的内存行需重启清除。
 
 ### 测试
 
@@ -161,7 +165,7 @@ node test\host.test.mjs           :: KEEP=1 会保留临时的 DSH_HOME 便于�
 node test\client.test.mjs         :: 会从 app.asar 里读取真实的 primitives 构建产物
 ```
 
-宿主套件把 `lib/index.js` 放进假的 cordis 上下文、跑在假的 `$DSH_HOME` 上：信任栅栏、清单（两层子会话、一个非法 `childId`、一个 `.bak` 兄弟文件、另一个会话、共享附件）、未归档与有活动时的拒绝、真删、注册表收尾、活会话释放、补刀扫到模拟的 write-behind、幂等复检，以及 version 路由。页面套件用假的 `window.__ModuleLoader__` 拆开浏览器 bundle，断言每个 `require` 都是平台种子、每个 `primitives.X` 都存在于已安装的构建里，然后渲染两个注册项并检查请求 URL 没有丢 query。
+宿主套件把 `lib/index.js` 放进假的 cordis 上下文、跑在假的 `$DSH_HOME` 上：三条路由的 `auth: 'required'`、信任栅栏、0.3.0 的缓存记录形状、清单（两层子会话、一个非法 `childId`、一个 `.bak` 兄弟文件、另一个会话、共享附件）、未归档与有活动时的拒绝、真删、注册表收尾、先释放再删缓存的顺序、补刀扫到模拟的 write-behind、幂等复检、version 路由，以及私有运行时成员缺席时的降级。页面套件用假的 `window.__ModuleLoader__` 拆开浏览器 bundle，断言每个 `require` 都是平台种子、每个 `primitives.X` 都存在于已安装的 0.3.0 客户端构建里，然后渲染两个注册项并检查请求 URL 没有丢 query。
 
 ### 发布
 

@@ -6,7 +6,7 @@ name: publish
 #   1. 在 https://www.npmjs.com/package/dsh-true-delete 的 Settings → Trusted Publisher
 #      填入：GitHub Actions / YIYuNCU / DSHTrueDelete / publish.yml（environment 留空）
 #   2. 仓库里不需要 NPM_TOKEN；如仍有该 secret，删掉即可
-#   3. 打标签推送：git tag v0.2.1 && git push origin v0.2.1（或在 Actions 页面手动触发）
+#   3. 打标签推送：git tag v0.3.0 && git push origin v0.3.0（或在 Actions 页面手动触发）
 #      标签版本必须与 package.json 的 version 一致，否则工作流会在版本校验那一步停下。
 #
 # 为什么不再用 token：npm 正在限制「绕过 2FA 的 token」用于直接发布；这类 token 可能只把
@@ -14,8 +14,9 @@ name: publish
 # 且会自动附带 provenance。若历史上留下过暂存条目，先清掉再发：
 #   npx npm@11 stage list   →   npx npm@11 stage reject <stage-id>
 #
-# 说明：DSH 自带「插件与运行时版本」兼容检查，会读取本包 peerDependencies 里
-#       @deepseek-ai/dsh 的范围；范围不匹配时宿主会拒绝加载，直到用户显式授予 exact-version 豁免。
+# 说明：DSH 自带「插件与运行时版本」兼容检查，读取本包 engines.dsh 的范围
+#       （没有 engines.dsh 时才回退到 @deepseek-ai/dsh 的 peer 范围）；
+#       范围不匹配时宿主会拒绝加载，直到用户显式授予 exact-version 豁免。
 
 on:
   push:

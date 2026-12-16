@@ -41,8 +41,16 @@ check(typeof pkg.license === 'string' && pkg.license.length > 0, 'package.json: 
 check(/github\.com/.test(pkg.repository?.url ?? ''), 'package.json: repository.url 应指向 GitHub 仓库')
 check(pkg.publishConfig?.access === 'public', 'package.json: publishConfig.access 应为 public')
 check(
-  typeof pkg.peerDependencies?.['@deepseek-ai/dsh'] === 'string',
-  'package.json: 需要声明 @deepseek-ai/dsh 的 peer 范围（DSH 兼容性检查读的就是它）',
+  typeof pkg.engines?.dsh === 'string',
+  'package.json: 需要声明 engines.dsh（DSH 的兼容性检查读的是它）',
+)
+check(
+  pkg.engines?.dsh === '^0.3.0-rc.3',
+  'package.json: engines.dsh 应覆盖本轮适配的 DSH 0.3.0-rc.3 及后续 0.3.x',
+)
+check(
+  pkg.peerDependencies?.['@deepseek-ai/dsh'] === pkg.engines?.dsh,
+  'package.json: @deepseek-ai/dsh 的 peer 范围应与 engines.dsh 保持一致',
 )
 check(typeof pkg.scripts?.prepublishOnly === 'string', 'package.json: 缺少 prepublishOnly（发布前应跑检查）')
 check(fs.existsSync(path.join(ROOT, '.github/workflows/publish.yml')), '缺少 .github/workflows/publish.yml')

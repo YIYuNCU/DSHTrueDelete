@@ -25,6 +25,7 @@ const BASELINE = new Set([
   '@deepseek-ai/dsh-client-store',
   '@deepseek-ai/dsh-client-ui-slots',
   '@deepseek-ai/dsh-client-ui-primitives',
+  '@deepseek-ai/dsh-client-ui-primitives/client',
   '@deepseek-ai/dsh-client-ui-dockkit',
 ])
 
@@ -38,18 +39,16 @@ for (const spec of requestedModules) {
 console.log('require:', [...requestedModules].join(', '))
 
 // --- 真实 primitives 构建：导出名单 + 图标是否真的存在 ---
+// 0.3.0 起包根 lib/index.js 只是空的 Host 入口，浏览器导出在 lib/client.js；
+// 该 bundle 用 `exports.X = X` 登记导出，不再是单个 ES `export {}` 语句。
 if (fs.existsSync(DEFAULT_APP_ASAR)) {
-  const bundle = readArchiveEntry(DEFAULT_APP_ASAR, 'dsh/node_modules/@deepseek-ai/dsh-client-ui-primitives/lib/index.js')
+  const bundle = readArchiveEntry(DEFAULT_APP_ASAR, 'dsh/node_modules/@deepseek-ai/dsh-client-ui-primitives/lib/client.js')
   assert.ok(bundle !== undefined, '能从 app.asar 里读到 primitives 构建产物')
   const source = bundle.toString('utf8')
-  const exportBlock = source.slice(source.lastIndexOf('export {'))
-  const exported = new Set(
-    exportBlock
-      .slice(exportBlock.indexOf('{') + 1, exportBlock.lastIndexOf('}'))
-      .split(',')
-      .map((name) => name.trim())
-      .filter(Boolean),
-  )
+  const anchor = source.lastIndexOf('exports.MenuItemButton=')
+  assert.ok(anchor >= 0, 'primitives 的浏览器导出使用 exports.X = X 形式')
+  const mainModule = source.slice(source.lastIndexOf('factory:require=>', anchor))
+  const exported = new Set([...mainModule.matchAll(/exports\.([A-Za-z0-9_$]+)\s*=/g)].map((match) => match[1]))
   assert.ok(exported.has('MenuItemButton') && exported.has('Modal'), 'primitives 导出名单解析成功')
   const missing = [...used].filter((name) => !exported.has(name))
   assert.deepEqual(missing, [], `用到了不存在的 primitives 导出：${missing.join(', ')}`)
@@ -98,7 +97,7 @@ const requireStub = (spec) => {
     const element = (type, props, key) => ({ kind: type && type.__kind ? type.__kind : type, type, props, key })
     return { jsx: element, jsxs: element, Fragment: Symbol('Fragment') }
   }
-  if (spec === '@deepseek-ai/dsh-client-ui-primitives') return primitivesStub
+  if (spec === '@deepseek-ai/dsh-client-ui-primitives/client') return primitivesStub
   if (spec === '@deepseek-ai/dsh-client-store') {
     return {
       createSnapshotStore: (initial) => {
