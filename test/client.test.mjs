@@ -39,7 +39,7 @@ for (const spec of requestedModules) {
 console.log('require:', [...requestedModules].join(', '))
 
 // --- 真实 primitives 构建：导出名单 + 图标是否真的存在 ---
-// 0.3.0 起包根 lib/index.js 只是空的 Host 入口，浏览器导出在 lib/client.js；
+// 0.4.0-rc.1 起包根 lib/index.js 只是 Host 入口，浏览器导出在 lib/client.js；
 // 该 bundle 用 `exports.X = X` 登记导出，不再是单个 ES `export {}` 语句。
 if (fs.existsSync(DEFAULT_APP_ASAR)) {
   const bundle = readArchiveEntry(DEFAULT_APP_ASAR, 'dsh/node_modules/@deepseek-ai/dsh-client-ui-primitives/lib/client.js')
@@ -249,7 +249,15 @@ globalThis.fetch = async (url, init) => {
           }
         : {
             ok: true,
-            value: { sessionId: 'a1', removed: ['a', 'b'], swept: [], failedRemovals: [], bytes: 2176, children: [], registry: {}, cacheDropped: true },
+            value: {
+              sessionId: 'a1',
+              deletedSessionIds: ['a1'],
+              removedCacheFiles: ['C:\\fake\\cache\\a1.json'],
+              failedRemovals: [],
+              bytes: 2176,
+              children: [],
+              cacheDropped: true,
+            },
           },
   }
 }
@@ -273,7 +281,7 @@ assert.equal(calls.length, 1, '打开时向宿主问了一次')
 assert.equal(calls[0].url, '/dsh-true-delete/status?sessionId=a1', 'routePath 不能吞掉 query')
 assert.equal(calls[0].init.credentials, 'same-origin')
 
-// 4b. 有活动时删除按钮应当被禁用
+// 4b. 活动信息仍可查询；0.4.0 的公开删除接口会先停止工作，界面不再自行禁用删除按钮
 const activeTree = Overlay({
   useRequest: (selector) => selector(fakeRequest),
   settle: () => {},

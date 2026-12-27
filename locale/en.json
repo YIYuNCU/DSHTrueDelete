@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "True Delete",
-    "description": "Delete an archived session's local files: transcript, projection cache, and its subagent sessions, after a two-step confirmation."
+    "description": "Permanently delete an archived session through DSH 0.4.0: transcript, subagent and side-conversation data, plus the projection cache, after a two-step confirmation."
   }
 }

@@ -45,8 +45,8 @@ check(
   'package.json: 需要声明 engines.dsh（DSH 的兼容性检查读的是它）',
 )
 check(
-  pkg.engines?.dsh === '^0.3.0-rc.3',
-  'package.json: engines.dsh 应覆盖本轮适配的 DSH 0.3.0-rc.3 及后续 0.3.x',
+  pkg.engines?.dsh === '^0.4.0-rc.1',
+  'package.json: engines.dsh 应覆盖本轮适配的 DSH 0.4.0-rc.1 及后续 0.4.x',
 )
 check(
   pkg.peerDependencies?.['@deepseek-ai/dsh'] === pkg.engines?.dsh,

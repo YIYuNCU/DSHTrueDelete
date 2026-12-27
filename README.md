@@ -1,14 +1,14 @@
 ---
-description: "A DSH plugin that really deletes an archived session: the sidebar's … menu gains a Delete local files… action that lists exactly what will be removed, asks once, and then deletes the transcript, projection cache, and subagent sessions — clearing the registry and live-session state so the row leaves the sidebar too."
+description: "A DSH plugin that permanently deletes an archived session: the sidebar's … menu gains a Delete local files… action that lists exactly what will be removed, asks once, then uses DSH 0.4.0's public deletion API to remove the transcript, subagent and side-conversation data, and clears the remaining projection cache so the row leaves the sidebar too."
 ---
 
 # dsh-true-delete
 
 English | [中文](README.zh.md)
 
-DSH can archive a session, rename it, and restore it — but nothing ever removes it. Archived sessions keep their files on disk indefinitely. This plugin adds the missing action and finishes the whole job, so a deleted session does not come back as a ghost row.
+DSH can archive a session, rename it, and restore it — but archiving should not keep a session on disk forever. This plugin adds an action to archived sessions: see exactly which sessions and files will be removed, confirm once, and let DSH's public deletion API perform the permanent deletion and clear the remaining projection cache, so a deleted session does not come back as a ghost row.
 
-Plugin 0.3.0 requires DSH `^0.3.0-rc.3`, is tested offline against the installed 0.3.0-rc.3 build, and covers later 0.3.x releases. If the profile still has the old 0.2.1 after a DSH upgrade, the Host refuses to load it with `incompatible-version`; switch to this version (see [Install](#install)).
+Plugin 0.4.0 requires DSH `^0.4.0-rc.1`, is tested offline against the installed 0.4.0-rc.1 build, and covers later 0.4.x releases. If the profile still has the old 0.3.0 after a DSH upgrade, the Host refuses to load it with `incompatible-version`; switch to this version (see [Install](#install)).
 
 ## Table of Contents
 
@@ -31,9 +31,9 @@ The `…` menu of an **archived** session gains one row: **Delete local files…
 
 - the session's transcript directory, covering every stored `session[.vN].jsonl.zstd` generation and any crash leftovers;
 - its projection-cache record (the derived title, statistics, todos, and plan) including `.bak` siblings from a damaged record;
-- every subagent session the parent owns — those never appear in the sidebar, so the parent is their only way back.
+- every subagent session and side conversation the parent owns — they join the deletion set through `parentSession` and `origin`, while ordinary forks and rewind children stay out.
 
-Removing files is only half of it. DSH builds the session list from stored logs **and** from live in-memory sessions, so deleting files alone leaves a row you cannot open and cannot get rid of. The plugin also clears the id from the workspace registry (archive set, pin set, and workspace membership), releases the live session object, and asks the page to re-pull the list — the row disappears.
+Removing files is only half of it. DSH builds the session list from stored logs **and** from live in-memory sessions, and work may still be running. After confirmation, the plugin calls DSH 0.4.0's public `workspaceRegistry.deleteSession(sessionId)`: the Host stops the session's work, releases live sessions, takes deletion reservations, removes the logs, and clears workspace membership plus the archive and pin sets. The plugin then clears the projection cache and asks the page to re-pull the list — the row disappears.
 
 <a id="install"></a>
 ## Install
@@ -68,8 +68,8 @@ The helper reads `$DSH_HOME` (default `%USERPROFILE%\.dsh`), clears the pre-rena
 
 1. Archive the session — or pick one that is already archived. The action only appears on archived rows; an ordinary session never offers to delete anything.
 2. Open its `…` menu and choose **Delete local files…**.
-3. Read the dialog. It lists every path with its size and says how many subagent sessions are included. Nothing has been touched yet.
-4. Press **Delete permanently**. The files go, the registry is cleaned, and a toast reports how many files and how much data were removed.
+3. Read the dialog. It lists every path with its size and says how many subagent/side-conversation sessions are included. Nothing has been touched yet.
+4. Press **Delete permanently**. The Host stops work for that session and its children, releases live sessions, removes the logs and registry references, and the plugin clears the projection cache; a toast then reports the result.
 5. The row leaves the sidebar as the page re-pulls the list.
 
 Cancel at any point and nothing happens — the dialog is read-only until you confirm.
@@ -79,22 +79,23 @@ Cancel at any point and nothing happens — the dialog is read-only until you co
 
 | Target | Path | Notes |
 |---|---|---|
-| Session transcript | `<DSH_HOME>/sessions/<encoded-cwd>/<sessionId>/` | The whole directory: every `session[.vN].jsonl.zstd` generation plus `*.tmp` crash leftovers |
-| Projection cache | `<DSH_HOME>/storages/session_projcache/sessions/<sessionId>.json` | Derived title, statistics, todos, and plan; a damaged record's `.bak.*` siblings go too |
-| Subagent sessions | Both rows above, for each `childId` in the parent's `subagentCatalog` | Subagent sessions have no sidebar entry of their own |
+| Session transcript | `<DSH_HOME>/sessions/<encoded-cwd>/<sessionId>/` | The root, `origin: subagent` children, and `origin: side` children; removed by DSH's `deleteSession`. Ordinary forks and rewind children remain |
+| Projection cache | `<DSH_HOME>/storages/session_projcache/sessions/<sessionId>.json` | Records for the same sessions; a damaged record's `.bak.*` siblings go too |
+| Subagent and side-conversation sessions | Both rows above, walking `parentSession` and `origin` | No longer depends on the `subagentCatalog` shape in the projection cache, so cache-version changes do not affect scope |
 
 `<DSH_HOME>` is `%USERPROFILE%\.dsh` unless the `DSH_HOME` environment variable says otherwise.
 
-After the files are gone the plugin finishes four cleanup steps: it clears the id from the workspace registry, releases the live session object, drops the projection-cache records for the root and every collected subagent session, and waits a quarter second to re-check the same paths once. Releasing a live object triggers a final flush, so cache records are dropped **after** that release; the sweep catches log directories that may have been written back.
+Deletion happens in two stages. In one `deleteSession(sessionId)` call, the Host recomputes the deletion set from its current headers, dispatches `workspace/session-stop` to stop work, releases live sessions, takes deletion reservations, removes stored history, and updates workspace membership plus the archive and pin sets. After the Host succeeds, the plugin tries to drop the projection-cache records and removes the `.json` and `.bak.*` files for those sessions from disk. Ordinary forks, other sessions, shared attachments, the legacy `session_projcache.json`, and `workspace.json` are outside the plugin's file cleanup.
 
 <a id="safety"></a>
 ## Safety
 
-- **Archived sessions only.** An unarchived id is refused, and so is a session that is still running work: the dialog names the activity it saw and asks you to stop it first. Archiving already stops a session's work, so an archived row is normally inactive.
-- **Nothing shared is ever touched.** Attachments are content-addressed and deduplicated across sessions, the request-image cache is shared, and other sessions are none of this plugin's business — including the legacy `session_projcache.json`, which belongs to an older layout.
-- **Deletes are scoped and exact.** Every path is resolved and verified to sit inside `$DSH_HOME`, ids are matched exactly rather than fuzzily, and the plugin refuses a malformed id outright.
-- **Only your own machine can call it.** All three Host routes explicitly declare WebServer's `auth: 'required'`, so DSH 0.3.0's WebServer / Connection check credentials and request sources before entering the handler. The plugin's own fence additionally requires a loopback `Host`, refuses cross-site requests, requires a matching `Origin`, and accepts writes only from a loopback origin; it no longer calls the removed `connection.requestRejection`.
-- **Repeating it is harmless.** Deleting an already-deleted session reports “no local files belong to this session” and still clears any leftover registry references.
+- **Archived sessions only.** An unarchived id, or one already gone from the archive set, is refused. An archived session may still have stop-progress work, but the plugin no longer refuses on that basis: the Host's `deleteSession` stops the work and releases resources before deleting. Activity in the status route is informational only and does not decide whether deletion is allowed.
+- **The Host decides the real scope.** The dialog's inventory is for display only. At execution time DSH recomputes subagents and side conversations from current headers, then removes logs, releases sessions, and updates the registry. The plugin never removes session logs, releases live sessions, or rewrites `workspace.json` itself.
+- **Nothing shared is ever touched.** Attachments are content-addressed and deduplicated across sessions, the request-image cache is shared, and other sessions, ordinary forks, rewind children, and the legacy `session_projcache.json` are none of this plugin's business.
+- **Deletes are scoped and exact.** The plugin removes only projection-cache files that resolve inside `$DSH_HOME` and whose session ids were confirmed deleted by the Host; ids are matched exactly rather than fuzzily, and the plugin refuses a malformed id outright.
+- **Only your own machine can call it.** All three Host routes explicitly declare WebServer's `auth: 'required'`, so DSH 0.4.0-rc.1's WebServer / Connection check credentials and request sources before entering the handler. The plugin's own fence additionally requires a loopback `Host`, refuses cross-site requests, requires a matching `Origin`, and accepts writes only from a loopback origin; it no longer calls the long-removed `connection.requestRejection`.
+- **Failures are never reported as success.** When the Host deletion throws, the route returns the corresponding error, does not clean the cache, and never reports the session as deleted. Repeating the action for an archived row that is already gone is refused because the id is no longer in the archive set.
 
 <a id="troubleshooting"></a>
 ## Troubleshooting
@@ -103,9 +104,7 @@ After the files are gone the plugin finishes four cleanup steps: it clears the i
 
 **The menu row is missing.** Check that `dsh-true-delete` is listed in `dsh.profile.bundles` (run the `enable-bundle.mjs` command again), then restart DSH. The row only appears on archived rows.
 
-**The row is still there after deleting.** A version older than 0.2.0 cleaned files but not the live session object. Another case is a runtime whose version route no longer lists the `live-release` capability: files and registry references were removed, but the current runtime has no release entry the plugin can use, so restart DSH to clear the row. 0.3.0-rc.3 still keeps that entry, so this degraded path is not expected there.
-
-**“still has running work”.** Something is genuinely running for that session — a turn, a subagent, a job, or a schedule. Wait for it to finish, or use DSH's own stop button, then delete.
+**The row is still there after deleting.** Since 0.4.0-rc.1 the Host's `deleteSession` releases live sessions and clears the registry; if you still see the row, confirm the profile has 0.4.0 and DSH was restarted, then reload the page or reopen the sidebar. Older plugin versions are not compatible with this DSH release; upgrade the plugin first.
 
 **“incompatible with dsh …”.** The package declares which DSH versions it supports. On a different runtime the profile refuses to load it rather than letting it fail at runtime; to accept the risk explicitly, run `dsh plugin --profile desktop allow-version dsh-true-delete@<version> --dsh-version <runtime> --accept-risk`.
 
@@ -127,7 +126,7 @@ Remove `dsh-true-delete` from `dependencies` and from `dsh.profile.bundles` in `
 ### Layout
 
 ```
-lib/index.js     Host half: three loopback routes, file planning and deletion, cleanup
+lib/index.js     Host half: three loopback routes, read-only inventory, Host deletion and cache cleanup
 lib/client.js    Browser half: the menu row and the confirmation dialog (hand-written bundle)
 cordis.patch.yml Bundle mount declaration (mounts the Host entry)
 scripts/         enable-bundle.mjs (select the bundle in a profile)
@@ -136,23 +135,25 @@ test/            Offline suites for both halves
 tools/           asar reader for inspecting a DSH installation, doc/manifest checker
 ```
 
-`package.json` declares both halves the Harness way: `dsh.bundle.patch` mounts the Host entry, `dsh.client.platform: 'web'` makes `exports['./client']` a browser module the module system serves and loads like any shipped plugin, and `locale/*.json` plus `icon` supply the plugin-manager card. DSH's compatibility check reads `engines.dsh` (`^0.3.0-rc.3`); `peerDependencies['@deepseek-ai/dsh']` mirrors the same range for npm tooling. The browser module id must equal the package name, because the loader normalizes `<id>/client` back to the bare id; on 0.3.0 the primitives are imported from `@deepseek-ai/dsh-client-ui-primitives/client`.
+`package.json` declares both halves the Harness way: `dsh.bundle.patch` mounts the Host entry, `dsh.client.platform: 'web'` makes `exports['./client']` a browser module the module system serves and loads like any shipped plugin, and `locale/*.json` plus `icon` supply the plugin-manager card. DSH's compatibility check reads `engines.dsh` (`^0.4.0-rc.1`); `peerDependencies['@deepseek-ai/dsh']` mirrors the same range for npm tooling. The browser module id must equal the package name, because the loader normalizes `<id>/client` back to the bare id; on 0.4.0-rc.1 the primitives are still imported from `@deepseek-ai/dsh-client-ui-primitives/client`.
 
 ### Host routes and the trust fence
 
 | Route | Purpose |
 |---|---|
 | `GET /dsh-true-delete/version` | Self-report: which generation of the Host file, and which capabilities, the running process loaded |
-| `GET /dsh-true-delete/status?sessionId=…` | Read-only plan: targets, sizes, archive state, activity |
-| `POST /dsh-true-delete/delete` | The deletion and every cleanup step |
+| `GET /dsh-true-delete/status?sessionId=…` | Read-only plan: targets, sizes, archive state, live state, informational activity |
+| `POST /dsh-true-delete/delete` | Calls the Host's `deleteSession` and clears the projection cache |
 
-Every route is registered with `auth: 'required'`. On 0.3.0 the WebServer admits credentials before the handler, and Connection still checks request sources; with no admission decision the request never reaches the plugin. The plugin's own fail-closed fence then requires a well-formed loopback `Host`, no `Sec-Fetch-Site: cross-site`, an `Origin` matching the authority when present, and loopback-only writes. The removed `connection.requestRejection` is not called. Paths additionally pass `underHome()` and a session-id allow-list.
+Every route is registered with `auth: 'required'`. On 0.4.0-rc.1 the WebServer admits credentials before the handler, and Connection still checks request sources; with no admission decision the request never reaches the plugin. The plugin's own fail-closed fence then requires a well-formed loopback `Host`, no `Sec-Fetch-Site: cross-site`, an `Origin` matching the authority when present, and loopback-only writes. The removed `connection.requestRejection` is not called. The delete route additionally requires `workspaceRegistry.archivedSessionIds` to contain the id, and returns 503 explicitly when the runtime has no public `deleteSession`.
 
-### Why the row would otherwise survive
+### Why deletion belongs to the Host
 
-`dsh-session-query`'s `listSessions` returns persisted records **unioned** with `ctx.sessions.list()`, and a session archived while open stays in that store. Removal is exposed only to the owner of `enter()`'s disposer; 0.3.0 gives third parties no public way to obtain the `AgentHandle`, and `sessions.liveEntryFor` / `sessions.detachEntered` are now marked `private`. The 0.3.0-rc.3 build still retains those runtime members, so the plugin feature-detects and calls them, taking the normal `session/disposed` teardown path; if they are absent or throw, it degrades safely. The registry exposes `list()`, not a `workspaces` accessor; detaching from a workspace that does not contain the id is an idempotent no-op, so the cleanup walks every workspace.
+The 0.3.0 plugin had to delete logs itself, release live sessions through the private `sessions.liveEntryFor` / `sessions.detachEntered`, and then detach from every Workspace. DSH 0.4.0-rc.1 removed `Workspace.path`, and archive/deletion now have explicit Host contracts: the session list is the union of persisted records and live sessions, while the public `workspaceRegistry.deleteSession(sessionId)` dispatches `workspace/session-stop` to stop work, releases live sessions and takes deletion reservations, removes the logs, clears workspace membership plus the archive and pin sets, and announces `workspace/session-deleted`. The plugin calls only this public method, so it no longer depends on private runtime members.
 
-The projection cache is in the same position: 0.3.0's `sessionProjectionCache` exposes no public per-record delete method, and the existing storage domain cannot be `open()`ed again. The plugin feature-detects the runtime's remaining `sessionProjectionCache.table.delete` and deletes root and child records in queue order **after** releasing live sessions, so the service's own closing flush cannot put a record back. These two calls depend on the runtime shape of 0.3.0-rc.3, not a stable public contract: `version` lists `live-release` / `cache-drop` only when detection succeeds, and the delete response reports `released` and `cacheDropped`. If a later 0.3.x removes these members, files and the public registry cleanup still complete; restart DSH to clear any remaining in-memory row.
+The deletion set uses the same rule as the Host's `collectDeletionSet`: start at the root and follow `parentSession` only into children whose `origin` is `subagent` or `side`; ordinary forks and rewind children remain. The inventory is computed from the two header sources, `sessions.list()` and `sessionPersistence.list()`; the Host recomputes it at deletion time, and the plugin never treats the dialog's inventory as the deletion authority.
+
+The projection cache still has no public per-record delete API. After the Host succeeds, the plugin feature-detects `sessionProjectionCache.table.delete` and drops each deleted session's record, then removes the `.json` and `.bak.*` files for those ids from disk, so a cache file is not left behind if a step fails or the runtime lacks that private member. The `version` route lists `cache-drop` only when the probe succeeds, and the delete response reports `cacheDropped`, `removedCacheFiles`, and `failedRemovals`; `projection-cache-cleanup` means disk-file cleanup is always available. A failed Host deletion never reaches this stage.
 
 ### Tests
 
@@ -165,7 +166,7 @@ node test\host.test.mjs           :: KEEP=1 keeps the temporary DSH_HOME for ins
 node test\client.test.mjs         :: reads the real primitives build out of app.asar
 ```
 
-The Host suite drives `lib/index.js` in a fake cordis context over a fake `$DSH_HOME`: `auth: 'required'` on all three routes, the fence, the 0.3.0 cache-record shape, the plan (two levels of subagents, a bad `childId`, a `.bak` sibling, another session, shared attachments), refusal for unarchived and active sessions, the deletion, registry cleanup, releasing before dropping cache records, the sweep catching a simulated write-behind, an idempotent re-read, the version route, and graceful degradation when private runtime members are absent. The Client suite evaluates the browser bundle against a fake `window.__ModuleLoader__`, asserts every `require` is a platform seed and every `primitives.X` exists in the installed 0.3.0 client build, then renders both registrations and checks the request URL keeps its query string.
+The Host suite drives `lib/index.js` in a fake cordis context over a fake `$DSH_HOME`, with a fake `workspaceRegistry.deleteSession` implementing the 0.4.0 public contract: `auth: 'required'` on all three routes, the fence, the inventory (two levels of subagents, a side conversation, ordinary forks excluded, legacy files and shared resources excluded), refusal for unarchived and malformed requests, activity still being handed to the Host, cache cleanup only after Host success, the boundary between inventory and real deletion, no cache cleanup after Host refusal, falling back to file cleanup when the cache table is absent, returning 503 when the public delete API is absent, and the old private members never being called. The Client suite evaluates the browser bundle against a fake `window.__ModuleLoader__`, asserts every `require` is a platform seed and every `primitives.X` exists in the installed 0.4.0-rc.1 client build, then renders both registrations and checks the request URL keeps its query string.
 
 ### Publishing
 
@@ -179,7 +180,7 @@ The workflow asks for an OIDC token (`id-token: write`) and upgrades the runner'
 
 `README.md` is English and `README.zh.md` is Chinese, with **Chinese headings** in the Chinese file; both share one set of `<a id>` anchors so the two versions stay parallel. `tools/check-docs.mjs` enforces that, together with the manifest's `files`/`exports`/`icon` entries and the card metadata in `locale/`. The pair intentionally ships no `README.i18n.yaml`: that record is generated by the monorepo's `pnpm run verify-translation-pairing --write` and is meaningless outside it.
 
-**Runtime invariant:** the plugin deletes only paths that resolve inside `$DSH_HOME` and match a session-scoped name derived from the requested id; it never removes shared stores, never edits the workspace registry through the file, and reports a degraded step in the response rather than failing the whole deletion.
+**Runtime invariant:** the plugin removes only projection-cache files that resolve inside `$DSH_HOME` and belong to session ids the Host confirmed deleted; session logs, live-session release, and the workspace registry are changed only through DSH's public `deleteSession`. It never removes shared stores, never rewrites `workspace.json`, and returns an error when the Host refuses instead of performing cleanup anyway.
 
 </details>
 
